@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.1.0
+
 - Add `ProgressBar::set_total` and `ProgressBar::adjust_total` to show
   overall progress in the terminal with `OSC 9;4`. Each succeeded or
   failed bar counts as a step, and a failure shows the terminal's error
