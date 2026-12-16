@@ -4,6 +4,7 @@ use std::{thread, time};
 
 fn main() {
     let mut progress = retrogress::ProgressBar::new(retrogress::Parallel::boxed());
+    progress.set_total(5);
     let mut handles = vec![];
 
     // Spawn multiple threads with progress bars

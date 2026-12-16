@@ -13,6 +13,9 @@ version = "3.0.0"
 [dependencies]
 console = "0.16"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 rand = "0.10"
 

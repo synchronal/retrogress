@@ -1,5 +1,7 @@
 use crate::Error;
+use crate::terminal::TerminalProgress;
 use console::{Key, Term};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -81,6 +83,7 @@ const TICK: Duration = Duration::from_millis(80);
 #[derive(Clone)]
 pub struct ProgressBar {
     progress: Arc<Mutex<Box<dyn Progress>>>,
+    terminal: Arc<Mutex<TerminalProgress>>,
     _workers: Arc<Workers>,
 }
 
@@ -117,19 +120,26 @@ impl From<Box<dyn Progress>> for ProgressBar {
 
 impl ProgressBar {
     pub fn new(bar: Box<dyn Progress>) -> Self {
+        Self::with_terminal(bar, TerminalProgress::detect())
+    }
+
+    fn with_terminal(bar: Box<dyn Progress>, terminal: TerminalProgress) -> Self {
         let _ = Term::stdout().hide_cursor();
         let _ = Term::stderr().hide_cursor();
 
         let (shutdown, receiver) = mpsc::channel();
         let progress = Arc::new(Mutex::new(bar));
+        let terminal = Arc::new(Mutex::new(terminal));
 
         let renderer_progress = Arc::clone(&progress);
+        let renderer_terminal = Arc::clone(&terminal);
         let renderer = thread::spawn(move || {
-            Self::start_renderer(renderer_progress, receiver);
+            Self::start_renderer(renderer_progress, renderer_terminal, receiver);
         });
 
         Self {
             progress,
+            terminal,
             _workers: Arc::new(Workers {
                 shutdown,
                 renderer: Some(renderer),
@@ -137,11 +147,54 @@ impl ProgressBar {
         }
     }
 
+    /// Sets the number of steps and shows progress through them in the
+    /// terminal's tab, title bar or taskbar, on terminals that support
+    /// `OSC 9;4`. Each bar that succeeds or fails, from the start, counts
+    /// as a step. After a failure, the terminal shows its error state.
+    ///
+    /// The terminal's progress clears when the last clone of this
+    /// `ProgressBar` drops, on panic, and on Ctrl-C (on Unix).
+    ///
+    /// ```rust
+    /// use retrogress::{ProgressBar, Sync};
+    ///
+    /// let mut progress = ProgressBar::new(Sync::boxed());
+    /// progress.set_total(2);
+    /// let pb = progress.append("step 1");
+    /// progress.succeeded(pb); // 50%
+    /// ```
+    pub fn set_total(&mut self, total: usize) {
+        self.terminal.lock().unwrap().set_total(total)
+    }
+    /// Changes the number of steps set with [`ProgressBar::set_total`],
+    /// such as when steps are found or dropped along the way. Starts from
+    /// 0 when no total is set.
+    pub fn adjust_total(&mut self, delta: isize) {
+        self.terminal.lock().unwrap().adjust_total(delta)
+    }
+    /// Tells retrogress in `command`, and in the processes it starts, to
+    /// leave the terminal's progress to this bar, while this bar shows it.
+    /// Without this, a nested retrogress process may overwrite it.
+    ///
+    /// ```rust,no_run
+    /// use retrogress::{ProgressBar, Sync};
+    /// use std::process::Command;
+    ///
+    /// let progress = ProgressBar::new(Sync::boxed());
+    /// let status = progress.nest(Command::new("echo").arg("hi")).status();
+    /// ```
+    ///
+    /// See also [`claim_terminal_progress`](crate::claim_terminal_progress).
+    pub fn nest<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        self.terminal.lock().unwrap().nest(command)
+    }
+
     pub fn append(&mut self, msg: &str) -> Ref {
         self.progress.lock().unwrap().append(msg)
     }
     pub fn failed(&mut self, reference: Ref) {
-        self.progress.lock().unwrap().failed(reference)
+        self.progress.lock().unwrap().failed(reference);
+        self.terminal.lock().unwrap().finish_step(true);
     }
     pub fn hide(&mut self, reference: Ref) {
         self.progress.lock().unwrap().hide(reference)
@@ -167,13 +220,19 @@ impl ProgressBar {
         self.progress.lock().unwrap().show(reference)
     }
     pub fn succeeded(&mut self, reference: Ref) {
-        self.progress.lock().unwrap().succeeded(reference)
+        self.progress.lock().unwrap().succeeded(reference);
+        self.terminal.lock().unwrap().finish_step(false);
     }
 
     /// Renders once per tick, returning as soon as shutdown is signalled.
-    fn start_renderer(progress: Arc<Mutex<Box<dyn Progress>>>, shutdown: Receiver<()>) {
+    fn start_renderer(
+        progress: Arc<Mutex<Box<dyn Progress>>>,
+        terminal: Arc<Mutex<TerminalProgress>>,
+        shutdown: Receiver<()>,
+    ) {
         while let Err(RecvTimeoutError::Timeout) = shutdown.recv_timeout(TICK) {
             progress.lock().unwrap().render();
+            terminal.lock().unwrap().refresh();
         }
     }
 
@@ -242,6 +301,7 @@ impl ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::recording::Recorder;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -530,5 +590,60 @@ mod tests {
 
         drop(progress_bar);
         drop(cloned_progress_bar);
+    }
+
+    /// The reports a terminal was sent, without refresh repeats.
+    fn terminal_reports(sent: &Recorder) -> Vec<String> {
+        let mut reports = sent.reports();
+        reports.dedup();
+        reports
+    }
+
+    #[test]
+    fn progress_bar_shows_finished_steps_in_terminal_until_last_clone_drops() {
+        let (terminal, sent) = TerminalProgress::recording();
+        let mut progress_bar = ProgressBar::with_terminal(Box::new(MockProgress::new()), terminal);
+        let cloned = progress_bar.clone();
+
+        progress_bar.set_total(2);
+        let first = progress_bar.append("First");
+        progress_bar.succeeded(first);
+        progress_bar.adjust_total(1);
+        drop(progress_bar);
+        assert_eq!(terminal_reports(&sent), ["1;0", "1;50", "1;33"]);
+
+        drop(cloned);
+        assert_eq!(terminal_reports(&sent), ["1;0", "1;50", "1;33", "0;"]);
+    }
+
+    #[test]
+    fn progress_bar_shows_error_as_soon_as_a_parallel_bar_fails() {
+        let (terminal, sent) = TerminalProgress::recording();
+        let mut progress_bar = ProgressBar::with_terminal(crate::Parallel::boxed(), terminal);
+        progress_bar.set_total(2);
+        let running = progress_bar.append("Running");
+        let failing = progress_bar.append("Failing");
+
+        progress_bar.failed(failing);
+        assert_eq!(terminal_reports(&sent), ["1;0", "2;50"]);
+
+        progress_bar.succeeded(running);
+        drop(progress_bar);
+        assert_eq!(terminal_reports(&sent), ["1;0", "2;50", "2;100", "0;"]);
+    }
+
+    #[test]
+    fn progress_bar_nest_marks_commands_while_terminal_shows_progress() {
+        let (terminal, _sent) = TerminalProgress::recording();
+        let mut progress_bar = ProgressBar::with_terminal(Box::new(MockProgress::new()), terminal);
+        let mut before = Command::new("true");
+        progress_bar.nest(&mut before);
+
+        progress_bar.set_total(1);
+        let mut during = Command::new("true");
+        progress_bar.nest(&mut during);
+
+        assert_eq!(before.get_envs().count(), 0);
+        assert_eq!(during.get_envs().count(), 1);
     }
 }

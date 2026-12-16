@@ -4,6 +4,7 @@ use console::style;
 
 fn main() {
     let mut progress = retrogress::ProgressBar::new(retrogress::Sync::boxed());
+    progress.set_total(9);
 
     for i in 1..10 {
         let pb = progress.append(&format!("running step {i}"));

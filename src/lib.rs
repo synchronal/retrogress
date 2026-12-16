@@ -17,15 +17,20 @@
 //! ```
 //!
 //! The [`Parallel`] runner may be used to run multiple bars concurrently.
+//!
+//! [`ProgressBar::set_total`] shows overall progress in the terminal's tab,
+//! title bar or taskbar, on terminals that support it.
 
 pub mod error;
 pub mod parallel;
 pub mod progress;
 pub mod render;
 pub mod sync;
+mod terminal;
 
 pub use error::Error;
 pub use parallel::{FailureOutput, Parallel};
 pub use progress::Progress;
 pub use progress::ProgressBar;
 pub use sync::Sync;
+pub use terminal::claim_terminal_progress;

@@ -92,6 +92,7 @@ name = "retrogress"
 version = "3.0.0"
 dependencies = [
  "console",
+ "libc",
  "rand",
 ]
 

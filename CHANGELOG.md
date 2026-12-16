@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Add `ProgressBar::set_total` and `ProgressBar::adjust_total` to show
+  overall progress in the terminal with `OSC 9;4`. Each succeeded or
+  failed bar counts as a step, and a failure shows the terminal's error
+  state right away.
+- Only send `OSC 9;4` when stderr is a terminal that shows it, wrap it
+  for passthrough inside tmux before 3.7, and turn it off with
+  `RETROGRESS_TERM_PROGRESS=0`.
+- Clear the terminal's progress when the last `ProgressBar` clone drops,
+  on panic, and on Ctrl-C.
+- Add `ProgressBar::nest` and `claim_terminal_progress` to keep nested
+  retrogress processes from overwriting the terminal's progress.
+
 ## 3.0.0
 
 - Add `Parallel::failure_output` to print all of a failed bar's output
