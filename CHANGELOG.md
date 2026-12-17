@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.2.0
+
 - Show the terminal's paused `OSC 9;4` state while `ProgressBar::prompt`
   waits for input.
 
