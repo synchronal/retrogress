@@ -43,6 +43,7 @@ enum State {
     Clear,
     Normal(u8),
     Error(u8),
+    Paused(u8),
 }
 
 impl State {
@@ -51,6 +52,7 @@ impl State {
             State::Clear => "\x1b]9;4;0;\x1b\\".to_string(),
             State::Normal(percent) => format!("\x1b]9;4;1;{percent}\x1b\\"),
             State::Error(percent) => format!("\x1b]9;4;2;{percent}\x1b\\"),
+            State::Paused(percent) => format!("\x1b]9;4;4;{percent}\x1b\\"),
         };
         match route {
             Route::Direct => report.into_bytes(),
@@ -79,6 +81,8 @@ pub(crate) struct TerminalProgress {
     total: Option<usize>,
     done: usize,
     failed: bool,
+    /// Whether progress waits on the user, such as for prompt input.
+    paused: bool,
     /// What the terminal shows, and when it was sent.
     shown: Option<(State, Instant)>,
 }
@@ -108,6 +112,7 @@ impl TerminalProgress {
             total: None,
             done: 0,
             failed: false,
+            paused: false,
             shown: None,
         }
     }
@@ -127,6 +132,12 @@ impl TerminalProgress {
     pub(crate) fn finish_step(&mut self, failed: bool) {
         self.done += 1;
         self.failed |= failed;
+        self.show();
+    }
+
+    /// Shows the paused state while `paused`, overriding the error state.
+    pub(crate) fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
         self.show();
     }
 
@@ -155,7 +166,9 @@ impl TerminalProgress {
         } else {
             (self.done.min(total) as u128 * 100 / total as u128) as u8
         };
-        Some(if self.failed {
+        Some(if self.paused {
+            State::Paused(percent)
+        } else if self.failed {
             State::Error(percent)
         } else {
             State::Normal(percent)
@@ -476,6 +489,10 @@ mod tests {
             State::Error(7).sequence(Route::Direct),
             b"\x1b]9;4;2;7\x1b\\"
         );
+        assert_eq!(
+            State::Paused(50).sequence(Route::Direct),
+            b"\x1b]9;4;4;50\x1b\\"
+        );
         assert_eq!(State::Clear.sequence(Route::Direct), CLEAR);
         assert_eq!(State::Clear.sequence(Route::Tmux), CLEAR_THROUGH_TMUX);
         assert_eq!(
@@ -502,6 +519,7 @@ mod tests {
         let (mut terminal, sent) = TerminalProgress::recording();
 
         terminal.finish_step(true);
+        terminal.set_paused(true);
         terminal.refresh();
         drop(terminal);
 
@@ -528,6 +546,27 @@ mod tests {
         terminal.finish_step(false);
 
         assert_eq!(sent.reports(), ["1;0", "1;25", "2;50", "2;75"]);
+    }
+
+    #[test]
+    fn pausing_shows_the_paused_state_until_unpaused() {
+        let (mut terminal, sent) = TerminalProgress::recording();
+
+        terminal.set_total(4);
+        terminal.finish_step(false);
+        terminal.set_paused(true);
+        terminal.set_paused(false);
+        terminal.finish_step(true);
+        terminal.set_paused(true);
+        terminal.adjust_total(-2);
+        terminal.set_paused(false);
+
+        assert_eq!(
+            sent.reports(),
+            [
+                "1;0", "1;25", "4;25", "1;25", "2;50", "4;50", "4;100", "2;100"
+            ]
+        );
     }
 
     #[test]

@@ -151,6 +151,8 @@ impl ProgressBar {
     /// terminal's tab, title bar or taskbar, on terminals that support
     /// `OSC 9;4`. Each bar that succeeds or fails, from the start, counts
     /// as a step. After a failure, the terminal shows its error state.
+    /// While [`ProgressBar::prompt`] waits for input, it shows its paused
+    /// state.
     ///
     /// The terminal's progress clears when the last clone of this
     /// `ProgressBar` drops, on panic, and on Ctrl-C (on Unix).
@@ -209,7 +211,7 @@ impl ProgressBar {
     }
     pub fn prompt(&mut self, msg: &str) -> Result<String, Error> {
         self.progress.lock().unwrap().prompt(msg);
-        let result = self.read_input();
+        let result = self.paused(Self::read_input);
         self.progress.lock().unwrap().clear_prompt();
         result.map(|input| input.trim().to_string())
     }
@@ -222,6 +224,14 @@ impl ProgressBar {
     pub fn succeeded(&mut self, reference: Ref) {
         self.progress.lock().unwrap().succeeded(reference);
         self.terminal.lock().unwrap().finish_step(false);
+    }
+
+    /// Shows the terminal's paused state while `f` runs.
+    fn paused<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.terminal.lock().unwrap().set_paused(true);
+        let result = f(self);
+        self.terminal.lock().unwrap().set_paused(false);
+        result
     }
 
     /// Renders once per tick, returning as soon as shutdown is signalled.
@@ -630,6 +640,18 @@ mod tests {
         progress_bar.succeeded(running);
         drop(progress_bar);
         assert_eq!(terminal_reports(&sent), ["1;0", "2;50", "2;100", "0;"]);
+    }
+
+    #[test]
+    fn progress_bar_shows_paused_state_while_waiting_on_input() {
+        let (terminal, sent) = TerminalProgress::recording();
+        let mut progress_bar = ProgressBar::with_terminal(Box::new(MockProgress::new()), terminal);
+        progress_bar.set_total(2);
+
+        let during = progress_bar.paused(|_| terminal_reports(&sent));
+
+        assert_eq!(during, ["1;0", "4;0"]);
+        assert_eq!(terminal_reports(&sent), ["1;0", "4;0", "1;0"]);
     }
 
     #[test]

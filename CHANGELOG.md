@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show the terminal's paused `OSC 9;4` state while `ProgressBar::prompt`
+  waits for input.
+
 ## 3.1.0
 
 - Add `ProgressBar::set_total` and `ProgressBar::adjust_total` to show
